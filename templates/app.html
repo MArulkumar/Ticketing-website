@@ -1,0 +1,1372 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>
+    {% if page == 'dashboard' %}Service Dashboard — Service Desk Ticket Router
+    {% elif page == 'login' %}Sign in — Service Desk Ticket Router
+    {% elif page == 'error' %}{{ code }} {{ title }} — Service Desk Ticket Router
+    {% elif page == 'team_tickets' %}{{ team.name }} Tickets — Service Desk Ticket Router
+    {% elif page == 'ticket_new' %}New Ticket — {{ team.name }} — Service Desk Ticket Router
+    {% elif page == 'ticket_detail' %}{{ ticket.ticket_key }} — {{ ticket.title }}
+    {% elif page == 'admin_index' %}Administration — Service Desk Ticket Router
+    {% elif page == 'admin_users' %}Users &amp; Teams — Administration
+    {% elif page == 'admin_user_edit' %}Edit {{ target_user.username }} — Administration
+    {% elif page == 'admin_import' %}Excel Import — Administration
+    {% elif page == 'admin_routing' %}Routing Rules — Administration
+    {% elif page == 'admin_integrations' %}Integrations — Administration
+    {% elif page == 'admin_audit' %}Audit Log — Administration
+    {% else %}Service Desk Ticket Router{% endif %}
+  </title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/styles.css') }}">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand-link" href="{{ url_for('main.dashboard') }}">
+        <span class="brand-mark" aria-hidden="true">SD</span>
+        <span>
+          <span class="brand-title">Service Desk Ticket Router</span>
+          <span class="brand-subtitle">xMatters &amp; Zoom Incident Operations</span>
+        </span>
+      </a>
+
+      <nav class="main-nav" aria-label="Primary navigation">
+        <a class="nav-link"
+           href="{{ url_for('main.dashboard') }}"
+           {% if request.endpoint == 'main.dashboard' %}aria-current="page"{% endif %}>
+          Dashboard
+        </a>
+
+        {% if current_user %}
+          {% if is_admin_user %}
+            <a class="nav-link"
+               href="{{ url_for('admin.index') }}"
+               {% if request.endpoint and request.endpoint.startswith('admin.') %}aria-current="page"{% endif %}>
+              Administration
+            </a>
+          {% endif %}
+          <span class="user-pill" aria-label="Signed in user">
+            <span>{{ current_user.full_name }}</span>
+            <span class="mono">({{ current_user.role }})</span>
+          </span>
+          <form class="inline-form" method="post" action="{{ url_for('auth.logout') }}">
+            <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+            <button type="submit" class="btn btn-nav-logout">Sign out</button>
+          </form>
+        {% else %}
+          <a class="nav-link"
+             href="{{ url_for('auth.login') }}"
+             {% if request.endpoint == 'auth.login' %}aria-current="page"{% endif %}>
+            Sign in
+          </a>
+        {% endif %}
+      </nav>
+    </div>
+  </header>
+
+  <main id="main-content" class="main-content" tabindex="-1">
+    <div class="container">
+      {% with messages = get_flashed_messages(with_categories=true) %}
+        {% if messages %}
+          <div class="flash-region" aria-live="polite" role="status">
+            {% for category, message in messages %}
+              <div class="alert alert-{{ category if category in ['success', 'error', 'warning', 'info'] else 'info' }}">
+                {{ message }}
+              </div>
+            {% endfor %}
+          </div>
+        {% endif %}
+      {% endwith %}
+
+      {# ==================== DASHBOARD ==================== #}
+      {% if page == 'dashboard' %}
+        <div class="page-header">
+          <div>
+            <h1>Service Team Dashboard</h1>
+            <p class="page-lead">
+              Select an operational service queue below. Sign in is required before viewing team tickets,
+              and access is enforced on the server by team membership and role.
+            </p>
+          </div>
+          {% if not current_user %}
+            <a class="btn btn-primary" href="{{ url_for('auth.login') }}">Sign in to your team</a>
+          {% endif %}
+        </div>
+
+        <section aria-label="Service teams">
+          <div class="tile-grid">
+            {% for tile in tiles %}
+              <article class="tile-item" aria-labelledby="tile-title-{{ tile.slug }}">
+                <div class="service-tile {% if current_user and not tile.is_authorized %}tile-restricted{% endif %}">
+                  <div>
+                    <div class="tile-top">
+                      <span class="tile-code">{{ tile.code }}</span>
+                      {% if current_user %}
+                        {% if tile.is_authorized %}
+                          <span class="badge badge-authorized">✓ Authorized</span>
+                        {% else %}
+                          <span class="badge badge-restricted">⊘ Restricted</span>
+                        {% endif %}
+                      {% else %}
+                        <span class="badge badge-restricted">Sign-in required</span>
+                      {% endif %}
+                    </div>
+                    <h2 id="tile-title-{{ tile.slug }}" class="tile-title">{{ tile.name }}</h2>
+                    <p class="tile-summary">{{ tile.summary }}</p>
+                  </div>
+
+                  <div class="tile-meta">
+                    {% if current_user and tile.is_authorized %}
+                      <span>{{ tile.open_count }} open ticket{{ '' if tile.open_count == 1 else 's' }}</span>
+                    {% elif current_user %}
+                      <span>No team membership</span>
+                    {% else %}
+                      <span>Sign in to view queue</span>
+                    {% endif %}
+                  </div>
+                </div>
+
+                <a class="btn {% if not current_user or tile.is_authorized %}btn-primary{% else %}btn-secondary{% endif %} btn-block tile-action"
+                   href="{{ url_for('tickets.team_queue', team_slug=tile.slug) }}"
+                   aria-label="View tickets for {{ tile.name }}">
+                  View tickets
+                </a>
+              </article>
+            {% endfor %}
+          </div>
+        </section>
+
+      {# ==================== LOGIN ==================== #}
+      {% elif page == 'login' %}
+        <div class="card auth-card">
+          <h1>Sign in</h1>
+          <p class="page-lead">Enter your authorized service desk username and password.</p>
+
+          {% if error_message %}
+            <div class="alert alert-error" role="alert">{{ error_message }}</div>
+          {% endif %}
+
+          {% if sso_enabled %}
+            <div class="alert alert-info">
+              Organization SSO header authentication is enabled. If accessing through your SSO proxy, you will be signed in automatically.
+            </div>
+          {% endif %}
+
+          <form method="post" action="{{ url_for('auth.login') }}">
+            <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+            {% if next_url %}
+              <input type="hidden" name="next" value="{{ next_url }}">
+            {% endif %}
+
+            <div class="form-group">
+              <label for="username">Username</label>
+              <input id="username"
+                     name="username"
+                     type="text"
+                     value="{{ entered_username }}"
+                     autocomplete="username"
+                     required
+                     autofocus>
+            </div>
+
+            <div class="form-group">
+              <label for="password">Password</label>
+              <input id="password"
+                     name="password"
+                     type="password"
+                     autocomplete="current-password"
+                     required>
+            </div>
+
+            <div class="action-row">
+              <button type="submit" class="btn btn-primary btn-block">Sign in</button>
+            </div>
+          </form>
+
+          <p class="form-help" style="margin-top: 1rem;">
+            Passwords are verified using Argon2id hashes. Accounts are managed by your administrator.
+          </p>
+        </div>
+
+      {# ==================== ERROR PAGE ==================== #}
+      {% elif page == 'error' %}
+        <div class="state-box" role="alert">
+          <h1>{{ code }} — {{ title }}</h1>
+          <p>{{ message }}</p>
+          <a class="btn btn-primary" href="{{ url_for('main.dashboard') }}">Return to Dashboard</a>
+        </div>
+
+      {# ==================== TEAM TICKETS QUEUE ==================== #}
+      {% elif page == 'team_tickets' %}
+        <nav class="breadcrumb" aria-label="Breadcrumb">
+          <a href="{{ url_for('main.dashboard') }}">Dashboard</a> &rsaquo; {{ team.name }}
+        </nav>
+
+        <div class="page-header">
+          <div>
+            <h1>{{ team.name }} Service Queue</h1>
+            <p class="page-lead">{{ team.summary }}</p>
+          </div>
+          {% if can_edit %}
+            <div class="action-row">
+              <a class="btn btn-primary" href="{{ url_for('tickets.new_ticket', team_slug=team.slug) }}">
+                + Add / Sample Ticket
+              </a>
+            </div>
+          {% endif %}
+        </div>
+
+        {% if not can_edit %}
+          <div class="alert alert-info" role="status">
+            Your role (<strong>{{ current_user.role }}</strong>) has read-only access to {{ team.name }} tickets. Ticket editing is restricted.
+          </div>
+        {% endif %}
+
+        <section class="card" aria-label="Search and filter tickets">
+          <form method="get" action="{{ url_for('tickets.team_queue', team_slug=team.slug) }}" class="filter-bar">
+            <div class="form-group" style="margin-bottom: 0;">
+              <label for="q">Search ID, title, description, or assignee</label>
+              <input id="q" name="q" type="search" value="{{ filters.q }}" placeholder="e.g. TKT-1001, XM-90421, BGP...">
+            </div>
+
+            <div class="form-group" style="margin-bottom: 0;">
+              <label for="status">Status</label>
+              <select id="status" name="status">
+                <option value="">All statuses</option>
+                {% for st in statuses %}
+                  <option value="{{ st.value }}" {% if filters.status == st.value %}selected{% endif %}>
+                    {{ st.marker }} {{ st.value }}
+                  </option>
+                {% endfor %}
+              </select>
+            </div>
+
+            <div class="form-group" style="margin-bottom: 0;">
+              <label for="priority">Priority</label>
+              <select id="priority" name="priority">
+                <option value="">All priorities</option>
+                {% for pr in priorities %}
+                  <option value="{{ pr.value }}" {% if filters.priority == pr.value %}selected{% endif %}>
+                    {{ pr.marker }} {{ pr.value }}
+                  </option>
+                {% endfor %}
+              </select>
+            </div>
+
+            <div class="form-group" style="margin-bottom: 0;">
+              <label for="source">Source</label>
+              <select id="source" name="source">
+                <option value="">All sources</option>
+                {% for src in sources %}
+                  <option value="{{ src }}" {% if filters.source == src %}selected{% endif %}>{{ src }}</option>
+                {% endfor %}
+              </select>
+            </div>
+
+            <div class="form-group" style="margin-bottom: 0;">
+              <label for="assignee">Assignment</label>
+              <select id="assignee" name="assignee">
+                <option value="">Anyone</option>
+                <option value="me" {% if filters.assignee == 'me' %}selected{% endif %}>Assigned to me</option>
+                <option value="unassigned" {% if filters.assignee == 'unassigned' %}selected{% endif %}>Unassigned</option>
+              </select>
+            </div>
+
+            <div class="action-row">
+              <button type="submit" class="btn btn-primary">Apply</button>
+              {% if has_active_filters %}
+                <a class="btn btn-secondary" href="{{ url_for('tickets.team_queue', team_slug=team.slug) }}">Clear</a>
+              {% endif %}
+            </div>
+          </form>
+        </section>
+
+        {% if tickets %}
+          <section class="card" aria-label="Ticket results">
+            <p class="form-help" style="margin-bottom: 0.75rem;">
+              Showing <strong>{{ tickets|length }}</strong> ticket{{ '' if tickets|length == 1 else 's' }} in {{ team.name }}.
+            </p>
+            <div class="table-responsive">
+              <table>
+                <thead>
+                  <tr>
+                    <th scope="col">Ticket / Event ID</th>
+                    <th scope="col">Title &amp; Summary</th>
+                    <th scope="col">Source</th>
+                    <th scope="col">Priority</th>
+                    <th scope="col">Status</th>
+                    <th scope="col">Assignee</th>
+                    <th scope="col">Updated (UTC)</th>
+                    <th scope="col">Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {% for t in tickets %}
+                    {% set p_meta = priority_meta.get(t.priority, {'marker': t.priority, 'css': ''}) %}
+                    {% set s_meta = status_meta.get(t.status, {'marker': '', 'css': ''}) %}
+                    <tr>
+                      <td class="mono">
+                        <strong>{{ t.ticket_key }}</strong>
+                        {% if t.external_event_id %}
+                          <br><span class="form-help">{{ t.external_event_id }}</span>
+                        {% endif %}
+                      </td>
+                      <td>
+                        <a href="{{ url_for('tickets.ticket_detail', ticket_id=t.id) }}">
+                          <strong>{{ t.title }}</strong>
+                        </a>
+                        <div class="form-help">{{ t.description[:110] }}{% if t.description|length > 110 %}...{% endif %}</div>
+                      </td>
+                      <td>{{ t.source_system }}</td>
+                      <td>
+                        <span class="badge {{ p_meta.css }}">
+                          <span aria-hidden="true">{{ p_meta.marker }}</span> {{ t.priority }}
+                        </span>
+                      </td>
+                      <td>
+                        <span class="badge {{ s_meta.css }}">
+                          <span aria-hidden="true">{{ s_meta.marker }}</span> {{ t.status }}
+                        </span>
+                      </td>
+                      <td>{{ t.assignee_name if t.assignee_name else 'Unassigned' }}</td>
+                      <td class="mono">{{ t.updated_at }}</td>
+                      <td>
+                        <a class="btn btn-secondary btn-sm"
+                           href="{{ url_for('tickets.ticket_detail', ticket_id=t.id) }}">
+                          Open
+                        </a>
+                      </td>
+                    </tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        {% else %}
+          <div class="state-box" role="status">
+            <h2>No tickets found in {{ team.name }}</h2>
+            {% if has_active_filters %}
+              <p>No tickets matched your current search or filter criteria.</p>
+              <a class="btn btn-secondary" href="{{ url_for('tickets.team_queue', team_slug=team.slug) }}">Clear all filters</a>
+            {% else %}
+              <p>This service queue currently has no tickets.</p>
+              {% if can_edit %}
+                <a class="btn btn-primary" href="{{ url_for('tickets.new_ticket', team_slug=team.slug) }}">Create a sample ticket</a>
+              {% endif %}
+            {% endif %}
+          </div>
+        {% endif %}
+
+      {# ==================== NEW TICKET ==================== #}
+      {% elif page == 'ticket_new' %}
+        <nav class="breadcrumb" aria-label="Breadcrumb">
+          <a href="{{ url_for('main.dashboard') }}">Dashboard</a> &rsaquo;
+          <a href="{{ url_for('tickets.team_queue', team_slug=team.slug) }}">{{ team.name }}</a> &rsaquo;
+          New Ticket
+        </nav>
+
+        <div class="page-header">
+          <div>
+            <h1>Create Ticket in {{ team.name }}</h1>
+            <p class="page-lead">Submit a new support ticket or generate a one-click sample diagnostic ticket.</p>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <section class="card" aria-label="Ticket creation form">
+            <h2>Ticket Details</h2>
+            <form method="post" action="{{ url_for('tickets.new_ticket', team_slug=team.slug) }}">
+              <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+
+              <div class="form-group">
+                <label for="title">Title</label>
+                <input id="title" name="title" type="text" maxlength="200" required
+                       value="{{ form_data.get('title', '') }}"
+                       placeholder="Concise summary of the incident or request">
+              </div>
+
+              <div class="form-group">
+                <label for="description">Description</label>
+                <textarea id="description" name="description" maxlength="4000" required
+                          placeholder="Observed symptoms, affected hosts/services, and impact">{{ form_data.get('description', '') }}</textarea>
+              </div>
+
+              <div class="form-group">
+                <label for="priority">Priority</label>
+                <select id="priority" name="priority">
+                  {% for pr in priorities %}
+                    <option value="{{ pr.value }}" {% if form_data.get('priority', 'Medium') == pr.value %}selected{% endif %}>
+                      {{ pr.marker }} {{ pr.value }}
+                    </option>
+                  {% endfor %}
+                </select>
+              </div>
+
+              <div class="form-group">
+                <label for="source_system">Source System</label>
+                <select id="source_system" name="source_system">
+                  {% for src in sources %}
+                    <option value="{{ src }}" {% if form_data.get('source_system', 'Manual') == src %}selected{% endif %}>
+                      {{ src }}
+                    </option>
+                  {% endfor %}
+                </select>
+              </div>
+
+              <div class="form-group">
+                <label for="assigned_to">Assign To (Team Member)</label>
+                <select id="assigned_to" name="assigned_to">
+                  <option value="">Unassigned</option>
+                  {% for m in members %}
+                    <option value="{{ m.id }}" {% if form_data.get('assigned_to') == m.id|string %}selected{% endif %}>
+                      {{ m.full_name }} ({{ m.username }} · {{ m.role }})
+                    </option>
+                  {% endfor %}
+                </select>
+              </div>
+
+              <div class="action-row">
+                <button type="submit" class="btn btn-primary">Create Ticket</button>
+                <a class="btn btn-secondary" href="{{ url_for('tickets.team_queue', team_slug=team.slug) }}">Cancel</a>
+              </div>
+            </form>
+          </section>
+
+          <aside class="card" aria-label="Quick sample ticket">
+            <h2>Quick Sample Ticket</h2>
+            <p>Need a realistic sample ticket in the <strong>{{ team.name }}</strong> queue for testing updates and audit history?</p>
+            <form method="post" action="{{ url_for('tickets.new_ticket', team_slug=team.slug) }}">
+              <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+              <input type="hidden" name="action" value="create_sample">
+              <button type="submit" class="btn btn-secondary btn-block">Create Sample Ticket</button>
+            </form>
+          </aside>
+        </div>
+
+      {# ==================== TICKET DETAIL ==================== #}
+      {% elif page == 'ticket_detail' %}
+        <nav class="breadcrumb" aria-label="Breadcrumb">
+          <a href="{{ url_for('main.dashboard') }}">Dashboard</a> &rsaquo;
+          <a href="{{ url_for('tickets.team_queue', team_slug=team.slug) }}">{{ team.name }}</a> &rsaquo;
+          <span class="mono">{{ ticket.ticket_key }}</span>
+        </nav>
+
+        {% set p_meta = priority_meta.get(ticket.priority, {'marker': ticket.priority, 'css': ''}) %}
+        {% set s_meta = status_meta.get(ticket.status, {'marker': '', 'css': ''}) %}
+
+        <div class="page-header">
+          <div>
+            <h1><span class="mono">{{ ticket.ticket_key }}</span> &mdash; {{ ticket.title }}</h1>
+            <div class="action-row" style="margin-top: 0.4rem;">
+              <span class="badge {{ p_meta.css }}"><span aria-hidden="true">{{ p_meta.marker }}</span> {{ ticket.priority }}</span>
+              <span class="badge {{ s_meta.css }}"><span aria-hidden="true">{{ s_meta.marker }}</span> {{ ticket.status }}</span>
+              <span class="badge">Source: {{ ticket.source_system }}</span>
+              {% if ticket.external_event_id %}
+                <span class="badge mono">Event: {{ ticket.external_event_id }}</span>
+              {% endif %}
+            </div>
+          </div>
+          <a class="btn btn-secondary" href="{{ url_for('tickets.team_queue', team_slug=team.slug) }}">Back to {{ team.name }}</a>
+        </div>
+
+        <div class="grid-2">
+          <div>
+            <section class="card" aria-label="Ticket overview">
+              <h2>Ticket Details</h2>
+              <p>{{ ticket.description }}</p>
+
+              <dl class="meta-list">
+                <div>
+                  <dt>Assigned Team</dt>
+                  <dd>{{ team.name }}</dd>
+                </div>
+                <div>
+                  <dt>Assigned Person</dt>
+                  <dd>{{ ticket.assignee_name ~ ' (' ~ ticket.assignee_username ~ ')' if ticket.assignee_name else 'Unassigned' }}</dd>
+                </div>
+                <div>
+                  <dt>Created By</dt>
+                  <dd class="mono">{{ ticket.created_by }}</dd>
+                </div>
+                <div>
+                  <dt>Created (UTC)</dt>
+                  <dd class="mono">{{ ticket.created_at }}</dd>
+                </div>
+                <div>
+                  <dt>Last Updated (UTC)</dt>
+                  <dd class="mono">{{ ticket.updated_at }}</dd>
+                </div>
+                {% if ticket.zoom_meeting_id %}
+                  <div>
+                    <dt>Zoom Bridge</dt>
+                    <dd>
+                      <span class="mono">ID {{ ticket.zoom_meeting_id }}</span>
+                      {% if ticket.zoom_join_url %}
+                        <br><a href="{{ ticket.zoom_join_url }}" target="_blank" rel="noopener noreferrer">Join Zoom Bridge</a>
+                      {% endif %}
+                    </dd>
+                  </div>
+                {% endif %}
+              </dl>
+            </section>
+
+            <section class="card" aria-label="Activity history">
+              <h2>Activity &amp; Update History</h2>
+              {% if history %}
+                <ul class="timeline">
+                  {% for h in history %}
+                    <li class="timeline-item">
+                      <div class="timeline-header">
+                        <span class="timeline-actor">{{ h.actor_username }} &middot; {{ h.action }}</span>
+                        <time class="mono" datetime="{{ h.created_at }}">{{ h.created_at }}</time>
+                      </div>
+                      <div class="timeline-body">
+                        {% if h.field_name and (h.old_value is not none or h.new_value is not none) %}
+                          <div>
+                            <strong>{{ h.field_name }}:</strong>
+                            <span class="mono">{{ h.old_value if h.old_value is not none else 'none' }}</span>
+                            &rarr;
+                            <span class="mono">{{ h.new_value if h.new_value is not none else 'none' }}</span>
+                          </div>
+                        {% endif %}
+                        {% if h.note %}
+                          <div>{{ h.note }}</div>
+                        {% endif %}
+                      </div>
+                    </li>
+                  {% endfor %}
+                </ul>
+              {% else %}
+                <p class="form-help">No activity history recorded yet.</p>
+              {% endif %}
+            </section>
+          </div>
+
+          <aside>
+            {% if can_edit %}
+              <section class="card" aria-label="Update ticket">
+                <h2>Update Ticket</h2>
+                <form method="post" action="{{ url_for('tickets.ticket_update', ticket_id=ticket.id) }}">
+                  <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+
+                  <div class="form-group">
+                    <label for="status">Status</label>
+                    <select id="status" name="status">
+                      {% for st in statuses %}
+                        <option value="{{ st.value }}" {% if ticket.status == st.value %}selected{% endif %}>
+                          {{ st.marker }} {{ st.value }}
+                        </option>
+                      {% endfor %}
+                    </select>
+                  </div>
+
+                  <div class="form-group">
+                    <label for="priority">Priority</label>
+                    <select id="priority" name="priority">
+                      {% for pr in priorities %}
+                        <option value="{{ pr.value }}" {% if ticket.priority == pr.value %}selected{% endif %}>
+                          {{ pr.marker }} {{ pr.value }}
+                        </option>
+                      {% endfor %}
+                    </select>
+                  </div>
+
+                  <div class="form-group">
+                    <label for="assigned_to">Assigned Person</label>
+                    <select id="assigned_to" name="assigned_to">
+                      <option value="">Unassigned</option>
+                      {% for m in members %}
+                        <option value="{{ m.id }}" {% if ticket.assigned_to_user_id == m.id %}selected{% endif %}>
+                          {{ m.full_name }} ({{ m.username }} · {{ m.role }})
+                        </option>
+                      {% endfor %}
+                    </select>
+                  </div>
+
+                  <div class="form-group">
+                    <label for="team_slug">Assigned Team</label>
+                    {% if can_transfer %}
+                      <select id="team_slug" name="team_slug">
+                        {% for t in all_teams %}
+                          <option value="{{ t.slug }}" {% if ticket.team_slug == t.slug %}selected{% endif %}>
+                            {{ t.name }}
+                          </option>
+                        {% endfor %}
+                      </select>
+                      <p class="form-help">Team Leads and Administrators can transfer tickets to another service team.</p>
+                    {% else %}
+                      <input type="hidden" name="team_slug" value="{{ ticket.team_slug }}">
+                      <input id="team_slug" type="text" value="{{ team.name }}" disabled>
+                    {% endif %}
+                  </div>
+
+                  <div class="form-group">
+                    <label for="work_note">Work Note / Resolution Update</label>
+                    <textarea id="work_note" name="work_note" maxlength="2000"
+                              placeholder="Document troubleshooting steps, root cause, or handoff notes"></textarea>
+                  </div>
+
+                  <button type="submit" class="btn btn-primary btn-block">Save Update</button>
+                </form>
+              </section>
+
+              <section class="card" aria-label="Zoom incident collaboration">
+                <h2>Zoom Collaboration</h2>
+                <p class="form-help" style="margin-bottom: 0.75rem;">
+                  Actions run strictly on the server via documented Zoom Server-to-Server OAuth APIs.
+                </p>
+
+                <form method="post" action="{{ url_for('tickets.ticket_zoom_action', ticket_id=ticket.id) }}" style="margin-bottom: 1rem;">
+                  <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+                  <input type="hidden" name="zoom_action" value="create_meeting">
+                  <button type="submit" class="btn btn-secondary btn-block">Create Zoom Incident Bridge</button>
+                </form>
+
+                <form method="post" action="{{ url_for('tickets.ticket_zoom_action', ticket_id=ticket.id) }}">
+                  <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+                  <input type="hidden" name="zoom_action" value="send_chat">
+                  <div class="form-group">
+                    <label for="chat_message">Zoom Team Chat Note (optional)</label>
+                    <input id="chat_message" name="chat_message" type="text" maxlength="400"
+                           placeholder="e.g. Bridge started, investigating BGP peer flap">
+                  </div>
+                  <button type="submit" class="btn btn-secondary btn-block">Post to Zoom Team Chat</button>
+                </form>
+              </section>
+            {% else %}
+              <section class="card" aria-label="Read-only notice">
+                <h2>Read-Only Access</h2>
+                <p>
+                  Your account role (<strong>{{ current_user.role }}</strong>) permits viewing {{ team.name }} tickets
+                  and update history, but does not allow modifying tickets or invoking Zoom actions.
+                </p>
+              </section>
+            {% endif %}
+          </aside>
+        </div>
+
+      {# ==================== ADMIN SECTION ==================== #}
+      {% elif page.startswith('admin_') %}
+        {% macro admin_nav() %}
+          <nav class="card action-row" aria-label="Administration sections">
+            <a class="btn {% if request.endpoint == 'admin.index' %}btn-primary{% else %}btn-secondary{% endif %} btn-sm"
+               href="{{ url_for('admin.index') }}">Overview</a>
+            <a class="btn {% if request.endpoint in ['admin.users_list', 'admin.user_edit'] %}btn-primary{% else %}btn-secondary{% endif %} btn-sm"
+               href="{{ url_for('admin.users_list') }}">Users &amp; Teams</a>
+            <a class="btn {% if request.endpoint in ['admin.import_excel', 'admin.import_excel_confirm'] %}btn-primary{% else %}btn-secondary{% endif %} btn-sm"
+               href="{{ url_for('admin.import_excel') }}">Excel Import</a>
+            <a class="btn {% if request.endpoint == 'admin.routing_rules' %}btn-primary{% else %}btn-secondary{% endif %} btn-sm"
+               href="{{ url_for('admin.routing_rules') }}">Routing Rules</a>
+            <a class="btn {% if request.endpoint == 'admin.integrations' %}btn-primary{% else %}btn-secondary{% endif %} btn-sm"
+               href="{{ url_for('admin.integrations') }}">Integrations</a>
+            <a class="btn {% if request.endpoint == 'admin.audit_log' %}btn-primary{% else %}btn-secondary{% endif %} btn-sm"
+               href="{{ url_for('admin.audit_log') }}">Audit Log</a>
+          </nav>
+        {% endmacro %}
+
+        {% if page == 'admin_index' %}
+          <div class="page-header">
+            <div>
+              <h1>Administration &amp; Governance</h1>
+              <p class="page-lead">Manage authorized users, Excel workbook imports, event routing rules, integrations, and security audit logs.</p>
+            </div>
+          </div>
+          {{ admin_nav() }}
+          <div class="stats-grid" aria-label="System summary statistics">
+            <div class="stat-card">
+              <div class="stat-value">{{ stats.users_active }} / {{ stats.users_total }}</div>
+              <div class="stat-label">Active / Total Users</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-value">{{ stats.tickets_open }}</div>
+              <div class="stat-label">Open Tickets</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-value">{{ stats.routing_rules_active }}</div>
+              <div class="stat-label">Active Routing Rules</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-value">{{ stats.audit_events }}</div>
+              <div class="stat-label">Audit Log Entries</div>
+            </div>
+          </div>
+
+          <div class="grid-2">
+            <section class="card">
+              <h2>Quick Administrative Actions</h2>
+              <div class="action-row">
+                <a class="btn btn-primary" href="{{ url_for('admin.import_excel') }}">Import Users from Excel</a>
+                <a class="btn btn-secondary" href="{{ url_for('admin.users_list') }}">Manage Users &amp; Teams</a>
+                <a class="btn btn-secondary" href="{{ url_for('admin.routing_rules') }}">Configure Routing Rules</a>
+                <a class="btn btn-secondary" href="{{ url_for('admin.audit_log') }}">Inspect Audit Log</a>
+              </div>
+            </section>
+
+            <section class="card">
+              <h2>Integration Health</h2>
+              <p>
+                <strong>xMatters Webhook Secret:</strong>
+                <span class="badge">{{ '✓ Configured' if xmatters_status.webhook_secret_configured else '○ Not configured' }}</span>
+              </p>
+              <p>
+                <strong>xMatters Outbound API:</strong>
+                <span class="badge">{{ '✓ Configured' if xmatters_status.outbound_auth_configured else '○ Not configured' }}</span>
+              </p>
+              <p>
+                <strong>Zoom OAuth Credentials:</strong>
+                <span class="badge">{{ '✓ Configured' if zoom_status.oauth_configured else '○ Not configured' }}</span>
+              </p>
+              <a class="btn btn-secondary btn-sm" href="{{ url_for('admin.integrations') }}">Integration Settings</a>
+            </section>
+          </div>
+
+        {% elif page == 'admin_users' %}
+          <div class="page-header">
+            <div>
+              <h1>Authorized Users &amp; Team Memberships</h1>
+              <p class="page-lead">
+                Synchronized with administrator-managed Excel workbook:
+                <code class="mono">{{ managed_workbook_path }}</code>
+              </p>
+            </div>
+            <div class="action-row">
+              <a class="btn btn-primary" href="{{ url_for('admin.import_excel') }}">Import Excel</a>
+              <a class="btn btn-secondary" href="{{ url_for('admin.download_workbook') }}">Export Workbook (.xlsx)</a>
+              <a class="btn btn-secondary" href="{{ url_for('admin.download_template') }}">Download Template</a>
+            </div>
+          </div>
+          {{ admin_nav() }}
+          <section class="card" aria-label="Users table">
+            <div class="table-responsive">
+              <table>
+                <thead>
+                  <tr>
+                    <th scope="col">Username</th>
+                    <th scope="col">Full Name</th>
+                    <th scope="col">Email</th>
+                    <th scope="col">Role</th>
+                    <th scope="col">Authorized Teams</th>
+                    <th scope="col">Status</th>
+                    <th scope="col">Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {% for u in users %}
+                    <tr>
+                      <td class="mono"><strong>{{ u.username }}</strong></td>
+                      <td>{{ u.full_name }}</td>
+                      <td class="mono">{{ u.email }}</td>
+                      <td>{{ role_defs[u.role].label if u.role in role_defs else u.role }}</td>
+                      <td>
+                        {% if u.role == 'admin' %}
+                          <span class="badge badge-authorized">All Teams (Admin)</span>
+                        {% elif u.team_names %}
+                          {{ u.team_names|join(', ') }}
+                        {% else %}
+                          <span class="form-help">None</span>
+                        {% endif %}
+                      </td>
+                      <td>
+                        {% if u.status == 'active' %}
+                          <span class="badge status-resolved">✓ active</span>
+                        {% else %}
+                          <span class="badge status-closed">■ inactive</span>
+                        {% endif %}
+                      </td>
+                      <td>
+                        <a class="btn btn-secondary btn-sm" href="{{ url_for('admin.user_edit', user_id=u.id) }}">Edit</a>
+                      </td>
+                    </tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+        {% elif page == 'admin_user_edit' %}
+          <nav class="breadcrumb" aria-label="Breadcrumb">
+            <a href="{{ url_for('admin.index') }}">Administration</a> &rsaquo;
+            <a href="{{ url_for('admin.users_list') }}">Users</a> &rsaquo;
+            <span class="mono">{{ target_user.username }}</span>
+          </nav>
+          <div class="page-header">
+            <div>
+              <h1>Edit User: <span class="mono">{{ target_user.username }}</span></h1>
+              <p class="page-lead">Changes are audited and persisted to the managed Excel workbook.</p>
+            </div>
+          </div>
+          {{ admin_nav() }}
+          <section class="card" aria-label="Edit user form">
+            <form method="post" action="{{ url_for('admin.user_edit', user_id=target_user.id) }}">
+              <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+
+              <div class="form-group">
+                <label for="full_name">Full Name</label>
+                <input id="full_name" name="full_name" type="text" required value="{{ target_user.full_name }}">
+              </div>
+
+              <div class="form-group">
+                <label for="email">Email Address</label>
+                <input id="email" name="email" type="email" required value="{{ target_user.email }}">
+              </div>
+
+              <div class="form-group">
+                <label for="role">Role</label>
+                <select id="role" name="role">
+                  {% for r in roles %}
+                    <option value="{{ r }}" {% if target_user.role == r %}selected{% endif %}>
+                      {{ role_defs[r].label }} — {{ role_defs[r].description }}
+                    </option>
+                  {% endfor %}
+                </select>
+              </div>
+
+              <div class="form-group">
+                <label for="status">Account Status</label>
+                <select id="status" name="status">
+                  {% for st in statuses %}
+                    <option value="{{ st }}" {% if target_user.status == st %}selected{% endif %}>{{ st }}</option>
+                  {% endfor %}
+                </select>
+              </div>
+
+              <fieldset class="form-group" style="border: none; padding: 0;">
+                <legend style="font-weight: 600; font-size: 0.9rem; margin-bottom: 0.4rem;">
+                  Authorized Service Teams
+                </legend>
+                <div class="checkbox-grid">
+                  {% for t in all_teams %}
+                    <label class="checkbox-label">
+                      <input type="checkbox" name="teams" value="{{ t.slug }}"
+                             {% if t.slug in target_user.teams %}checked{% endif %}>
+                      <span>{{ t.name }}</span>
+                    </label>
+                  {% endfor %}
+                </div>
+                <p class="form-help">Admins automatically have access across all teams; non-admins require at least one team.</p>
+              </fieldset>
+
+              <div class="action-row">
+                <button type="submit" class="btn btn-primary">Save Changes</button>
+                <a class="btn btn-secondary" href="{{ url_for('admin.users_list') }}">Cancel</a>
+              </div>
+            </form>
+          </section>
+
+        {% elif page == 'admin_import' %}
+          <div class="page-header">
+            <div>
+              <h1>Import Authorized Users from Excel</h1>
+              <p class="page-lead">
+                Upload an <code>.xlsx</code> workbook to validate columns, team memberships, and password hash safety before applying changes.
+              </p>
+            </div>
+            <a class="btn btn-secondary" href="{{ url_for('admin.download_template') }}">Download Sample Template (.xlsx)</a>
+          </div>
+          {{ admin_nav() }}
+          <section class="card" aria-label="Upload workbook">
+            <h2>1. Upload Workbook for Validation Preview</h2>
+            <p class="form-help" style="margin-bottom: 1rem;">
+              Required columns: <code class="mono">username, email, full_name, role, teams, status, password_hash</code>.
+              Plaintext passwords in <code class="mono">password_hash</code> are strictly rejected. Leave <code class="mono">password_hash</code>
+              blank to preserve an existing user's password or configure an SSO-only account.
+            </p>
+            <form method="post" action="{{ url_for('admin.import_excel') }}" enctype="multipart/form-data">
+              <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+              <div class="form-group">
+                <label for="workbook">Select Excel file (.xlsx)</label>
+                <input id="workbook" name="workbook" type="file" accept=".xlsx" required>
+              </div>
+              <button type="submit" class="btn btn-primary">Validate &amp; Preview Changes</button>
+            </form>
+          </section>
+
+          {% if preview %}
+            <section class="card" aria-label="Import validation summary">
+              <h2>2. Validation Preview</h2>
+              <div class="stats-grid">
+                <div class="stat-card">
+                  <div class="stat-value">{{ preview.summary.added }}</div>
+                  <div class="stat-label">New Users to Add</div>
+                </div>
+                <div class="stat-card">
+                  <div class="stat-value">{{ preview.summary.updated }}</div>
+                  <div class="stat-label">Existing Users to Update</div>
+                </div>
+                <div class="stat-card">
+                  <div class="stat-value">{{ preview.summary.unchanged }}</div>
+                  <div class="stat-label">Unchanged Rows</div>
+                </div>
+                <div class="stat-card">
+                  <div class="stat-value">{{ preview.summary.rejected }}</div>
+                  <div class="stat-label">Rejected Rows</div>
+                </div>
+              </div>
+
+              {% if preview.rejected_rows %}
+                <div class="alert alert-error" role="alert">
+                  <strong>{{ preview.rejected_rows|length }} row(s) failed validation</strong> and will NOT be imported. Review the explanations below.
+                </div>
+                <div class="table-responsive" style="margin-bottom: 1.25rem;">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th scope="col">Row #</th>
+                        <th scope="col">Username</th>
+                        <th scope="col">Email</th>
+                        <th scope="col">Validation Error(s)</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {% for r in preview.rejected_rows %}
+                        <tr>
+                          <td class="mono">{{ r.row_num }}</td>
+                          <td class="mono">{{ r.username }}</td>
+                          <td class="mono">{{ r.email }}</td>
+                          <td>
+                            <ul style="margin: 0; padding-left: 1.1rem;">
+                              {% for err in r.errors %}
+                                <li>{{ err }}</li>
+                              {% endfor %}
+                            </ul>
+                          </td>
+                        </tr>
+                      {% endfor %}
+                    </tbody>
+                  </table>
+                </div>
+              {% endif %}
+
+              {% if preview.valid_rows %}
+                <h3>Validated Rows</h3>
+                <div class="table-responsive" style="margin-bottom: 1.25rem;">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th scope="col">Row #</th>
+                        <th scope="col">Action</th>
+                        <th scope="col">Username</th>
+                        <th scope="col">Role</th>
+                        <th scope="col">Teams</th>
+                        <th scope="col">Status</th>
+                        <th scope="col">Changes / Notes</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {% for v in preview.valid_rows %}
+                        <tr>
+                          <td class="mono">{{ v.row_num }}</td>
+                          <td>
+                            <span class="badge {% if v.action == 'add' %}status-new{% elif v.action == 'update' %}status-open{% else %}status-closed{% endif %}">
+                              {{ v.action }}
+                            </span>
+                          </td>
+                          <td class="mono"><strong>{{ v.username }}</strong></td>
+                          <td>{{ v.role }}</td>
+                          <td class="mono">{{ v.teams|join(', ') }}</td>
+                          <td>{{ v.status }}</td>
+                          <td>{{ v.diffs|join('; ') if v.diffs else 'No changes' }}</td>
+                        </tr>
+                      {% endfor %}
+                    </tbody>
+                  </table>
+                </div>
+              {% endif %}
+
+              {% if confirm_token %}
+                <form method="post" action="{{ url_for('admin.import_excel_confirm') }}" class="action-row">
+                  <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+                  <input type="hidden" name="confirm_token" value="{{ confirm_token }}">
+                  <button type="submit" class="btn btn-primary">Confirm &amp; Apply Validated Changes</button>
+                  <a class="btn btn-secondary" href="{{ url_for('admin.import_excel') }}">Cancel</a>
+                </form>
+              {% else %}
+                <p class="form-help">No new additions or updates are ready to apply.</p>
+              {% endif %}
+            </section>
+          {% endif %}
+
+        {% elif page == 'admin_routing' %}
+          <div class="page-header">
+            <div>
+              <h1>Event Routing Rules</h1>
+              <p class="page-lead">Configure how inbound xMatters and Zoom events are automatically routed to service teams.</p>
+            </div>
+          </div>
+          {{ admin_nav() }}
+          <div class="grid-2">
+            <section class="card" aria-label="Configured routing rules">
+              <h2>Active &amp; Inactive Rules (Evaluated in Order)</h2>
+              <div class="table-responsive">
+                <table>
+                  <thead>
+                    <tr>
+                      <th scope="col">Order</th>
+                      <th scope="col">Rule Name</th>
+                      <th scope="col">Condition</th>
+                      <th scope="col">Target Team</th>
+                      <th scope="col">State</th>
+                      <th scope="col">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {% for rule in rules %}
+                      <tr>
+                        <td class="mono">{{ rule.priority_order }}</td>
+                        <td>
+                          <strong>{{ rule.name }}</strong>
+                          <div class="form-help">Source: {{ rule.source_filter }}</div>
+                        </td>
+                        <td class="mono">
+                          {{ rule.match_field }} {{ rule.match_operator }} "{{ rule.match_pattern }}"
+                          {% if rule.override_priority %}
+                            <div class="form-help">Override priority: {{ rule.override_priority }}</div>
+                          {% endif %}
+                        </td>
+                        <td>{{ team_by_slug[rule.target_team_slug].name if rule.target_team_slug in team_by_slug else rule.target_team_slug }}</td>
+                        <td>
+                          <span class="badge {% if rule.is_active %}status-resolved{% else %}status-closed{% endif %}">
+                            {{ '✓ Active' if rule.is_active else '■ Disabled' }}
+                          </span>
+                        </td>
+                        <td>
+                          <div class="action-row">
+                            <form method="post" action="{{ url_for('admin.routing_rules') }}" class="inline-form">
+                              <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+                              <input type="hidden" name="action" value="toggle">
+                              <input type="hidden" name="rule_id" value="{{ rule.id }}">
+                              <button type="submit" class="btn btn-secondary btn-sm">
+                                {{ 'Disable' if rule.is_active else 'Enable' }}
+                              </button>
+                            </form>
+                            <form method="post" action="{{ url_for('admin.routing_rules') }}" class="inline-form">
+                              <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+                              <input type="hidden" name="action" value="delete">
+                              <input type="hidden" name="rule_id" value="{{ rule.id }}">
+                              <button type="submit" class="btn btn-danger btn-sm">Delete</button>
+                            </form>
+                          </div>
+                        </td>
+                      </tr>
+                    {% endfor %}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+
+            <div>
+              <section class="card" aria-label="Create routing rule">
+                <h2>Add Routing Rule</h2>
+                <form method="post" action="{{ url_for('admin.routing_rules') }}">
+                  <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+                  <input type="hidden" name="action" value="create">
+
+                  <div class="form-group">
+                    <label for="name">Rule Name</label>
+                    <input id="name" name="name" type="text" required maxlength="100" placeholder="e.g. Oracle RAC Alerts">
+                  </div>
+                  <div class="form-group">
+                    <label for="source_filter">Source System</label>
+                    <select id="source_filter" name="source_filter">
+                      <option value="ALL">ALL</option>
+                      <option value="xMatters">xMatters</option>
+                      <option value="Zoom">Zoom</option>
+                    </select>
+                  </div>
+                  <div class="form-group">
+                    <label for="match_field">Match Field</label>
+                    <select id="match_field" name="match_field">
+                      {% for f in routing_fields %}
+                        <option value="{{ f }}">{{ f }}</option>
+                      {% endfor %}
+                    </select>
+                  </div>
+                  <div class="form-group">
+                    <label for="match_operator">Operator</label>
+                    <select id="match_operator" name="match_operator">
+                      {% for op in routing_operators %}
+                        <option value="{{ op }}">{{ op }}</option>
+                      {% endfor %}
+                    </select>
+                  </div>
+                  <div class="form-group">
+                    <label for="match_pattern">Pattern</label>
+                    <input id="match_pattern" name="match_pattern" type="text" required maxlength="200" placeholder="e.g. oracle|rac">
+                  </div>
+                  <div class="form-group">
+                    <label for="target_team_slug">Target Service Team</label>
+                    <select id="target_team_slug" name="target_team_slug">
+                      {% for t in all_teams %}
+                        <option value="{{ t.slug }}">{{ t.name }}</option>
+                      {% endfor %}
+                    </select>
+                  </div>
+                  <div class="form-group">
+                    <label for="override_priority">Override Priority (optional)</label>
+                    <select id="override_priority" name="override_priority">
+                      <option value="">Keep event priority</option>
+                      {% for p in priorities %}
+                        <option value="{{ p }}">{{ p }}</option>
+                      {% endfor %}
+                    </select>
+                  </div>
+                  <div class="form-group">
+                    <label for="priority_order">Evaluation Order (lower runs first)</label>
+                    <input id="priority_order" name="priority_order" type="number" min="1" max="9999" value="25">
+                  </div>
+                  <button type="submit" class="btn btn-primary btn-block">Create Rule</button>
+                </form>
+              </section>
+
+              <section class="card" aria-label="Test routing matcher">
+                <h2>Simulate Event Routing</h2>
+                <form method="post" action="{{ url_for('admin.routing_rules') }}">
+                  <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+                  <input type="hidden" name="action" value="test_route">
+                  <div class="form-group">
+                    <label for="test_source">Source</label>
+                    <select id="test_source" name="test_source">
+                      <option value="xMatters" {% if test_input.source == 'xMatters' %}selected{% endif %}>xMatters</option>
+                      <option value="Zoom" {% if test_input.source == 'Zoom' %}selected{% endif %}>Zoom</option>
+                    </select>
+                  </div>
+                  <div class="form-group">
+                    <label for="test_service">Service / CI</label>
+                    <input id="test_service" name="test_service" type="text" value="{{ test_input.service }}" placeholder="e.g. active-directory">
+                  </div>
+                  <div class="form-group">
+                    <label for="test_title">Event Title</label>
+                    <input id="test_title" name="test_title" type="text" value="{{ test_input.title }}" placeholder="e.g. BGP peer down">
+                  </div>
+                  <div class="form-group">
+                    <label for="test_priority">Event Priority</label>
+                    <select id="test_priority" name="test_priority">
+                      {% for p in priorities %}
+                        <option value="{{ p }}" {% if test_input.priority == p %}selected{% endif %}>{{ p }}</option>
+                      {% endfor %}
+                    </select>
+                  </div>
+                  <button type="submit" class="btn btn-secondary btn-block">Test Routing</button>
+                </form>
+
+                {% if test_result %}
+                  <div class="alert alert-info" style="margin-top: 1rem;">
+                    <strong>Matched Team:</strong> {{ team_by_slug[test_result.team_slug].name }}<br>
+                    <strong>Assigned Priority:</strong> {{ test_result.priority }}<br>
+                    <strong>Rule:</strong> {{ test_result.matched_rule_name }}
+                  </div>
+                {% endif %}
+              </section>
+            </div>
+          </div>
+
+        {% elif page == 'admin_integrations' %}
+          <div class="page-header">
+            <div>
+              <h1>xMatters &amp; Zoom Integration Settings</h1>
+              <p class="page-lead">
+                API keys, client secrets, and webhook tokens are stored exclusively in server environment variables and never displayed in the browser.
+              </p>
+            </div>
+          </div>
+          {{ admin_nav() }}
+          <div class="grid-2">
+            <section class="card" aria-label="Operational settings">
+              <h2>Operational Routing &amp; Ingestion Settings</h2>
+              <form method="post" action="{{ url_for('admin.integrations') }}">
+                <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+                <input type="hidden" name="action" value="save_settings">
+
+                <div class="form-group">
+                  <label for="default_fallback_team">Default Fallback Team (when no routing rule matches)</label>
+                  <select id="default_fallback_team" name="default_fallback_team">
+                    {% for t in all_teams %}
+                      <option value="{{ t.slug }}" {% if settings.get('default_fallback_team', 'noc') == t.slug %}selected{% endif %}>
+                        {{ t.name }}
+                      </option>
+                    {% endfor %}
+                  </select>
+                </div>
+
+                <div class="form-group">
+                  <label class="checkbox-label">
+                    <input type="checkbox" name="xmatters_inbound_enabled"
+                           {% if settings.get('xmatters_inbound_enabled', 'true') == 'true' %}checked{% endif %}>
+                    <span>Enable inbound xMatters webhook ingestion (<code class="mono">POST /webhooks/xmatters</code>)</span>
+                  </label>
+                </div>
+
+                <div class="form-group">
+                  <label class="checkbox-label">
+                    <input type="checkbox" name="zoom_inbound_enabled"
+                           {% if settings.get('zoom_inbound_enabled', 'true') == 'true' %}checked{% endif %}>
+                    <span>Enable inbound Zoom webhook ingestion (<code class="mono">POST /webhooks/zoom</code>)</span>
+                  </label>
+                </div>
+
+                <button type="submit" class="btn btn-primary">Save Operational Settings</button>
+              </form>
+            </section>
+
+            <div>
+              <section class="card" aria-label="Environment secret status">
+                <h2>Environment Credential Status</h2>
+                <h3>xMatters</h3>
+                <p>
+                  <strong>Base URL:</strong> <span class="mono">{{ xmatters_status.base_url_display }}</span><br>
+                  <strong>Outbound Auth:</strong>
+                  <span class="badge">{{ '✓ Configured' if xmatters_status.outbound_auth_configured else '○ Not configured' }}</span><br>
+                  <strong>Webhook HMAC Secret:</strong>
+                  <span class="badge">{{ '✓ Configured' if xmatters_status.webhook_secret_configured else '○ Not configured' }}</span>
+                </p>
+
+                <h3>Zoom (Server-to-Server OAuth)</h3>
+                <p>
+                  <strong>OAuth Credentials:</strong>
+                  <span class="badge">{{ '✓ Configured' if zoom_status.oauth_configured else '○ Not configured' }}</span><br>
+                  <strong>Default Host User:</strong>
+                  <span class="badge">{{ '✓ Configured' if zoom_status.host_configured else '○ Not configured' }}</span><br>
+                  <strong>Default Chat Channel:</strong>
+                  <span class="badge">{{ '✓ Configured' if zoom_status.channel_configured else '○ Not configured' }}</span><br>
+                  <strong>Webhook Secret Token:</strong>
+                  <span class="badge">{{ '✓ Configured' if zoom_status.webhook_secret_configured else '○ Not configured' }}</span>
+                </p>
+              </section>
+
+              <section class="card" aria-label="Test outbound xMatters">
+                <h2>Test Outbound xMatters API</h2>
+                <form method="post" action="{{ url_for('admin.integrations') }}">
+                  <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+                  <input type="hidden" name="action" value="test_xmatters">
+                  <div class="form-group">
+                    <label for="test_target_group">Target xMatters Group Name</label>
+                    <input id="test_target_group" name="test_target_group" type="text" value="NOC">
+                  </div>
+                  <button type="submit" class="btn btn-secondary btn-block">Send Health Check Event</button>
+                </form>
+              </section>
+            </div>
+          </div>
+
+        {% elif page == 'admin_audit' %}
+          <div class="page-header">
+            <div>
+              <h1>Security &amp; Operations Audit Log</h1>
+              <p class="page-lead">Immutable record of sign-ins, access denials, ticket modifications, Excel imports, and administrative updates.</p>
+            </div>
+          </div>
+          {{ admin_nav() }}
+          <section class="card" aria-label="Filter audit log">
+            <form method="get" action="{{ url_for('admin.audit_log') }}" class="filter-bar">
+              <div class="form-group" style="margin-bottom: 0;">
+                <label for="q">Search details or target ID</label>
+                <input id="q" name="q" type="search" value="{{ filters.q }}" placeholder="e.g. TKT-1001, denied, import...">
+              </div>
+              <div class="form-group" style="margin-bottom: 0;">
+                <label for="event_type">Event Type</label>
+                <select id="event_type" name="event_type">
+                  <option value="">All events</option>
+                  {% for et in event_types %}
+                    <option value="{{ et }}" {% if filters.event_type == et %}selected{% endif %}>{{ et }}</option>
+                  {% endfor %}
+                </select>
+              </div>
+              <div class="form-group" style="margin-bottom: 0;">
+                <label for="outcome">Outcome</label>
+                <select id="outcome" name="outcome">
+                  <option value="">All outcomes</option>
+                  <option value="success" {% if filters.outcome == 'success' %}selected{% endif %}>success</option>
+                  <option value="failure" {% if filters.outcome == 'failure' %}selected{% endif %}>failure</option>
+                  <option value="denied" {% if filters.outcome == 'denied' %}selected{% endif %}>denied</option>
+                </select>
+              </div>
+              <div class="form-group" style="margin-bottom: 0;">
+                <label for="actor">Actor Username</label>
+                <input id="actor" name="actor" type="text" value="{{ filters.actor }}" placeholder="e.g. win.operator">
+              </div>
+              <div class="action-row">
+                <button type="submit" class="btn btn-primary">Filter</button>
+                <a class="btn btn-secondary" href="{{ url_for('admin.audit_log') }}">Reset</a>
+              </div>
+            </form>
+          </section>
+
+          {% if logs %}
+            <section class="card" aria-label="Audit log entries">
+              <p class="form-help" style="margin-bottom: 0.75rem;">
+                Total matching entries: <strong>{{ total }}</strong> (Page {{ page_num }} of {{ total_pages }})
+              </p>
+              <div class="table-responsive">
+                <table>
+                  <thead>
+                    <tr>
+                      <th scope="col">Timestamp (UTC)</th>
+                      <th scope="col">Event</th>
+                      <th scope="col">Actor</th>
+                      <th scope="col">Target</th>
+                      <th scope="col">Outcome</th>
+                      <th scope="col">Source IP</th>
+                      <th scope="col">Details</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {% for log in logs %}
+                      <tr>
+                        <td class="mono">{{ log.created_at }}</td>
+                        <td class="mono">{{ log.event_type }}</td>
+                        <td class="mono">{{ log.actor_username }}</td>
+                        <td class="mono">{{ (log.target_type ~ ': ' ~ log.target_id) if log.target_id else (log.target_type or '-') }}</td>
+                        <td>
+                          <span class="badge {% if log.outcome == 'success' %}status-resolved{% elif log.outcome == 'denied' %}priority-critical{% else %}priority-high{% endif %}">
+                            {{ log.outcome }}
+                          </span>
+                        </td>
+                        <td class="mono">{{ log.ip_address or '-' }}</td>
+                        <td>{{ log.details }}</td>
+                      </tr>
+                    {% endfor %}
+                  </tbody>
+                </table>
+              </div>
+
+              {% if total_pages > 1 %}
+                <div class="action-row" style="margin-top: 1rem;">
+                  {% if page_num > 1 %}
+                    <a class="btn btn-secondary btn-sm"
+                       href="{{ url_for('admin.audit_log', page=page_num-1, event_type=filters.event_type, outcome=filters.outcome, actor=filters.actor, q=filters.q) }}">
+                      Previous
+                    </a>
+                  {% endif %}
+                  {% if page_num < total_pages %}
+                    <a class="btn btn-secondary btn-sm"
+                       href="{{ url_for('admin.audit_log', page=page_num+1, event_type=filters.event_type, outcome=filters.outcome, actor=filters.actor, q=filters.q) }}">
+                      Next
+                    </a>
+                  {% endif %}
+                </div>
+              {% endif %}
+            </section>
+          {% else %}
+            <div class="state-box" role="status">
+              <h2>No audit entries found</h2>
+              <p>No log entries matched your selected filters.</p>
+              <a class="btn btn-secondary" href="{{ url_for('admin.audit_log') }}">Clear filters</a>
+            </div>
+          {% endif %}
+        {% endif %}
+      {% endif %}
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span>Service Desk Ticket Router &middot; Server-enforced RBAC &amp; Audit Logging</span>
+      <span>Session timeout: {{ config.SESSION_LIFETIME_MINUTES }} minutes</span>
+    </div>
+  </footer>
+</body>
+</html>
